@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>25 Floor Fire Digital Twin - Walkthrough</title>
+  <script type="importmap">
+    {"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}
+  </script>
+  <style>
+    *{box-sizing:border-box}body{margin:0;overflow:hidden;background:#0d1112;color:#eef4f2;font-family:Arial,Helvetica,sans-serif}canvas{display:block;cursor:grab}body.walk canvas{cursor:grab}body.dragging canvas{cursor:grabbing}#hud{position:fixed;top:14px;left:14px;width:min(330px,calc(100vw - 28px));padding:14px;background:rgba(8,12,13,.82);border:1px solid rgba(255,255,255,.13);border-radius:8px;box-shadow:0 14px 34px rgba(0,0,0,.3);backdrop-filter:blur(12px)}h1{margin:0 0 6px;font-size:18px;letter-spacing:0}.subhead{margin:0 0 14px;color:#b8c9c4;font-size:13px}.legend{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;margin-bottom:14px;font-size:12px;color:#d9e5e1}.legend span{display:inline-flex;align-items:center;gap:7px;min-width:0}.swatch{width:11px;height:11px;border-radius:2px;flex:0 0 auto;box-shadow:0 0 0 1px rgba(255,255,255,.16)}.controls{display:grid;gap:11px}.row{display:grid;gap:7px}.row-head{display:flex;justify-content:space-between;gap:10px;color:#d7e6e1;font-size:12px}.segmented,.buttons{display:grid;grid-template-columns:1fr 1fr;gap:6px}button{height:34px;border:1px solid rgba(255,255,255,.16);border-radius:7px;background:rgba(255,255,255,.08);color:#edf5f2;font:inherit;font-size:13px;cursor:pointer}button:hover{background:rgba(255,255,255,.14)}button.active{border-color:rgba(86,201,255,.72);background:rgba(35,134,191,.48)}input[type=range]{width:100%;accent-color:#56c9ff}#centerDot{position:fixed;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:rgba(255,255,255,.72);box-shadow:0 0 0 6px rgba(255,255,255,.05);pointer-events:none;opacity:0;transition:opacity 160ms ease}body.walk #centerDot{opacity:1}#floorBadge{position:fixed;right:14px;bottom:14px;min-width:92px;padding:10px 12px;border:1px solid rgba(255,255,255,.13);border-radius:8px;background:rgba(8,12,13,.72);color:#e9f5f1;text-align:center;font-size:13px;backdrop-filter:blur(12px)}@media(max-width:640px){#hud{right:10px;left:10px;top:10px;width:auto}.legend{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <section id="hud" aria-label="Scene controls">
+    <h1>Fire Digital Twin</h1><p class="subhead">25 Floor Residential Tower</p>
+    <div class="legend"><span><i class="swatch" style="background:#ff3030"></i>Evacuation path</span><span><i class="swatch" style="background:#1e96ff"></i>Elevators</span><span><i class="swatch" style="background:#18d35d"></i>Stair core</span><span><i class="swatch" style="background:#ffd21f"></i>Fire exit</span></div>
+    <div class="controls">
+      <div class="segmented"><button id="orbitBtn" class="active" type="button">Orbit</button><button id="walkBtn" type="button">Walk</button></div>
+      <div class="row"><div class="row-head"><span>Floor</span><strong id="floorLabel">08</strong></div><input id="floorRange" type="range" min="1" max="25" value="8"></div>
+      <div class="row"><div class="row-head"><span>Exterior</span><strong id="shellLabel">22%</strong></div><input id="shellRange" type="range" min="0" max="90" value="22"></div>
+      <div class="row"><div class="row-head"><span>Floor opacity</span><strong id="floorOpacityLabel">100%</strong></div><input id="floorOpacityRange" type="range" min="0" max="100" value="100"></div>
+      <div class="buttons"><button id="singleBtn" type="button">Single</button><button id="shellBtn" class="active" type="button">Shell</button></div>
+    </div>
+  </section>
+  <div id="centerDot"></div><div id="floorBadge">Floor 08</div>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const FLOORS=25,FLOOR_HEIGHT=3.2,WIDTH=42,DEPTH=22,HALF_WIDTH=WIDTH/2,HALF_DEPTH=DEPTH/2,WALK_HEIGHT=1.68;
+    const ROUTE_RADIUS=.135;
+    const FIRE_EXIT_X=HALF_WIDTH+4.2;
+    const EXIT_Z=0;
+    const state={mode:'orbit',floor:8,shell:true,shellOpacity:.22,floorOpacity:1,singleFloor:false,yaw:Math.PI/2,pitch:0,dragging:false,keys:new Set()};
+    const scene=new THREE.Scene();scene.background=new THREE.Color(0x0d1112);scene.fog=new THREE.Fog(0x0d1112,88,235);
+    const camera=new THREE.PerspectiveCamera(62,innerWidth/innerHeight,.1,760);camera.position.set(78,62,86);
+    const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,1.8));renderer.setSize(innerWidth,innerHeight);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;document.body.appendChild(renderer.domElement);
+    const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(3,34,0);controls.enableDamping=true;controls.dampingFactor=.08;
+    const clock=new THREE.Clock(),floorGroups=[],shellMeshes=[],routeArrows=[],floorSlabs=[];
+
+    const matSlabBase=new THREE.MeshStandardMaterial({color:0x8d9691,roughness:.62,transparent:false,opacity:1});
+    const matCorridor=new THREE.MeshStandardMaterial({color:0xf1f3ef,roughness:.45});
+    const matUnit=new THREE.MeshStandardMaterial({color:0xd9dcda,roughness:.64,transparent:true,opacity:.58});
+    const matPartition=new THREE.MeshStandardMaterial({color:0xb8c1bd,roughness:.7,transparent:true,opacity:.72});
+    const matDoor=new THREE.MeshStandardMaterial({color:0x7d5130,roughness:.55});
+    const matStair=new THREE.MeshStandardMaterial({color:0x18d35d,roughness:.5});
+    const matLift=new THREE.MeshStandardMaterial({color:0x1e96ff,roughness:.46,metalness:.1});
+    const matExit=new THREE.MeshStandardMaterial({color:0xffd21f,roughness:.42,emissive:0x5b4300,emissiveIntensity:.18});
+    const matRail=new THREE.MeshStandardMaterial({color:0x050505,roughness:.5});
+    const matRoute=new THREE.MeshStandardMaterial({color:0xff1d25,roughness:.38,emissive:0x5a0000,emissiveIntensity:.35});
+    const matArrow=new THREE.MeshStandardMaterial({color:0xfff200,emissive:0xfff200,emissiveIntensity:1.25,roughness:.25});
+    const matShell=new THREE.MeshStandardMaterial({color:0xaab5b8,roughness:.34,metalness:.05,transparent:true,opacity:state.shellOpacity,depthWrite:false});
+    const matSofa=new THREE.MeshStandardMaterial({color:0x6aa3a6,roughness:.58});
+    const matBed=new THREE.MeshStandardMaterial({color:0xefe9dc,roughness:.7});
+    const matWood=new THREE.MeshStandardMaterial({color:0x8a6a48,roughness:.55});
+    const matCounter=new THREE.MeshStandardMaterial({color:0x47545b,roughness:.38});
+    const matBath=new THREE.MeshStandardMaterial({color:0xe8f2f1,roughness:.32});
+    const matRug=new THREE.MeshStandardMaterial({color:0x8d526b,roughness:.78});
+
+    scene.add(new THREE.HemisphereLight(0xe8f7ff,0x17221f,1.62));
+    const sun=new THREE.DirectionalLight(0xffffff,1.75);sun.position.set(58,115,48);sun.castShadow=true;scene.add(sun);
+    scene.add(new THREE.GridHelper(175,70,0x52605d,0x2b3432));
+
+    function mesh(g,m,x,y,z,cast=true,receive=true){const item=new THREE.Mesh(g,m);item.position.set(x,y,z);item.castShadow=cast;item.receiveShadow=receive;return item}
+    function wall(group,x,y,z,w,h,d,m=matPartition){group.add(mesh(new THREE.BoxGeometry(w,h,d),m,x,y+h/2,z))}
+    function box(group,w,h,d,x,y,z,m,cast=true){group.add(mesh(new THREE.BoxGeometry(w,h,d),m,x,y,z,cast,true))}
+
+    function addDoor(group,x,floorY,z,front){
+      const door=mesh(new THREE.BoxGeometry(1.05,1.65,.1),matDoor,x,floorY+1.05,z, true, true);
+      door.rotation.y=0;
+      group.add(door);
+    }
+
+    function addFurniture(group,floorY,x,z){
+      const s=Math.sign(z), y=floorY+.36;
+      box(group,2.2,.16,1.25,x-1.9,y,z+s*1.7,matRug,false);
+      box(group,1.75,.42,.72,x-2.15,y+.23,z+s*1.55,matSofa);
+      box(group,.95,.34,.62,x-.65,y+.2,z+s*1.38,matWood);
+      box(group,1.65,.34,1.15,x+1.75,y+.18,z+s*2.15,matBed);
+      box(group,.44,.32,.44,x+2.9,y+.17,z+s*1.45,matWood);
+      box(group,2.15,.58,.42,x+.75,y+.3,z-s*2.85,matCounter);
+      box(group,.62,.58,.62,x-2.4,y+.29,z-s*2.78,matBath);
+      box(group,.42,.7,.42,x-1.65,y+.35,z-s*2.85,matBath);
+      box(group,.92,.72,.18,x+2.15,y+.48,z-s*3.35,matWood);
+    }
+
+    function addApartmentPair(group,floorY,x){
+      const unitW=6.4,unitD=7.4,roomH=2.35;
+      for(const z of [6.5,-6.5]){
+        group.add(mesh(new THREE.BoxGeometry(unitW,.08,unitD),matUnit,x,floorY+.22,z,false,true));
+        wall(group,x,floorY+.26,z+Math.sign(z)*unitD/2,unitW,roomH,.14);
+        wall(group,x-unitW/2,floorY+.26,z,.14,roomH,unitD);
+        wall(group,x+unitW/2,floorY+.26,z,.14,roomH,unitD);
+        wall(group,x,floorY+.26,z-Math.sign(z)*1.9,unitW,roomH,.12);
+        wall(group,x-1.1,floorY+.26,z,.12,roomH,unitD*.56);
+        addDoor(group,x,floorY,z>0?2.72:-2.72,z>0);
+        addFurniture(group,floorY,x,z);
+      }
+    }
+
+    function makeChevron(){
+      const g=new THREE.Group();
+      const barGeo=new THREE.BoxGeometry(.92,.09,.28);
+      const a=new THREE.Mesh(barGeo,matArrow),b=new THREE.Mesh(barGeo,matArrow);
+      a.position.set(-.15,0,.23);b.position.set(-.15,0,-.23);a.rotation.y=-.72;b.rotation.y=.72;g.add(a,b);return g;
+    }
+
+    function addRouteCurve(group,points,arrowCount=3,speed=0.17){
+      const curve=new THREE.CatmullRomCurve3(points,false,'catmullrom',.02);
+      group.add(new THREE.Mesh(new THREE.TubeGeometry(curve,80,ROUTE_RADIUS,12,false),matRoute));
+      for(let i=0;i<arrowCount;i++){const arrow=makeChevron();arrow.userData={curve,offset:i/arrowCount,speed};routeArrows.push(arrow);group.add(arrow)}
+    }
+
+    function addFeederLine(group,points){
+      group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(points),new THREE.LineBasicMaterial({color:0xff3030})));
+    }
+
+    function addEvacRoutes(group,floorY){
+      const y=floorY+.52;
+      const merge=new THREE.Vector3(0,y,0);
+      const internal=new THREE.Vector3(-2.4,y,0);
+      const exteriorDoor=new THREE.Vector3(HALF_WIDTH+.65,y,0);
+      const exteriorStair=new THREE.Vector3(FIRE_EXIT_X,y,0);
+      const unitXs=[-16,-9.6,-3.2,3.2,9.6,16];
+      for(const x of unitXs){
+        addFeederLine(group,[new THREE.Vector3(x,y,5.4),new THREE.Vector3(x,y,2.85),new THREE.Vector3(x*.42,y,1.2),merge]);
+        addFeederLine(group,[new THREE.Vector3(x,y,-5.4),new THREE.Vector3(x,y,-2.85),new THREE.Vector3(x*.42,y,-1.2),merge]);
+      }
+      addRouteCurve(group,[merge,new THREE.Vector3(-1.15,y,0),internal],4,.18);
+      addRouteCurve(group,[merge,new THREE.Vector3(9,y,0),new THREE.Vector3(18.5,y,0),exteriorDoor,exteriorStair],5,.18);
+    }
+
+    function addFireExitLevel(group,index,floorY){
+      const y=floorY+.2;
+      group.add(mesh(new THREE.BoxGeometry(4.8,.22,5.6),matExit,FIRE_EXIT_X,y,EXIT_Z,false,true));
+      group.add(mesh(new THREE.BoxGeometry(1.25,.18,3.2),matExit,HALF_WIDTH+1.1,y,EXIT_Z,false,true));
+      for(const z of [-2.65,2.65]){
+        group.add(mesh(new THREE.BoxGeometry(4.8,.12,.12),matRail,FIRE_EXIT_X,y+1.25,z,true,true));
+        for(let i=0;i<5;i++)group.add(mesh(new THREE.BoxGeometry(.09,1.15,.09),matRail,FIRE_EXIT_X-2+i,y+.77,z,true,true));
+      }
+      for(const x of [FIRE_EXIT_X-2.35,FIRE_EXIT_X+2.35]){
+        group.add(mesh(new THREE.BoxGeometry(.12,1.25,5.6),matRail,x,y+.83,EXIT_Z,true,true));
+      }
+      if(index<FLOORS-1){
+        const stair=new THREE.Mesh(new THREE.BoxGeometry(1.4,.18,6.25),matExit);
+        stair.position.set(FIRE_EXIT_X,y+FLOOR_HEIGHT/2,index%2===0?1.45:-1.45);
+        stair.rotation.x=index%2===0?.47:-.47;
+        stair.castShadow=true;stair.receiveShadow=true;group.add(stair);
+        for(let s=0;s<6;s++){
+          const step=mesh(new THREE.BoxGeometry(1.55,.14,.5),matExit,FIRE_EXIT_X,y+.3+s*.46,(index%2===0?-1.2:1.2)+(index%2===0?s*.48:-s*.48),true,true);
+          group.add(step);
+        }
+      }
+    }
+
+    function addFloor(index){
+      const floorY=index*FLOOR_HEIGHT,group=new THREE.Group();group.userData.floor=index+1;scene.add(group);floorGroups.push(group);
+      const slabMat=matSlabBase.clone();const slab=mesh(new THREE.BoxGeometry(WIDTH,.22,DEPTH),slabMat,0,floorY,0,false,true);floorSlabs.push(slab);group.add(slab);
+      group.add(mesh(new THREE.BoxGeometry(34,.08,2.5),matCorridor,0,floorY+.22,0,false,true));
+      wall(group,0,floorY+.25,1.35,34,1,.08);wall(group,0,floorY+.25,-1.35,34,1,.08);
+      for(let i=0;i<6;i++)addApartmentPair(group,floorY,-16+i*6.4);
+      group.add(mesh(new THREE.BoxGeometry(3.4,FLOOR_HEIGHT,5.4),matStair,-2.4,floorY+FLOOR_HEIGHT/2,0));
+      for(let e=0;e<2;e++)group.add(mesh(new THREE.BoxGeometry(2.2,FLOOR_HEIGHT,2.2),matLift,3.1+e*3,floorY+FLOOR_HEIGHT/2,0));
+      addFireExitLevel(group,index,floorY);
+      addEvacRoutes(group,floorY);
+    }
+    for(let i=0;i<FLOORS;i++)addFloor(i);
+
+    function addShell(){const totalH=FLOORS*FLOOR_HEIGHT,parts=[mesh(new THREE.BoxGeometry(.32,totalH,DEPTH),matShell,-HALF_WIDTH,totalH/2,0,false,false),mesh(new THREE.BoxGeometry(.32,totalH,DEPTH),matShell,HALF_WIDTH,totalH/2,0,false,false),mesh(new THREE.BoxGeometry(WIDTH,totalH,.32),matShell,0,totalH/2,-HALF_DEPTH,false,false),mesh(new THREE.BoxGeometry(WIDTH,.32,DEPTH),matShell,0,totalH+.18,0,false,false)];for(const p of parts){shellMeshes.push(p);scene.add(p)}}addShell();
+
+    const orbitBtn=document.getElementById('orbitBtn'),walkBtn=document.getElementById('walkBtn'),singleBtn=document.getElementById('singleBtn'),shellBtn=document.getElementById('shellBtn'),floorRange=document.getElementById('floorRange'),floorLabel=document.getElementById('floorLabel'),shellRange=document.getElementById('shellRange'),shellLabel=document.getElementById('shellLabel'),floorOpacityRange=document.getElementById('floorOpacityRange'),floorOpacityLabel=document.getElementById('floorOpacityLabel'),floorBadge=document.getElementById('floorBadge');
+    const pad=v=>String(v).padStart(2,'0'),floorY=()=> (state.floor-1)*FLOOR_HEIGHT;
+
+    function updateFloorVisibility(){for(const group of floorGroups){group.visible=state.singleFloor?group.userData.floor===state.floor:group.userData.floor<=state.floor+5}}
+    function updateShell(){matShell.opacity=state.shell?state.shellOpacity:0;for(const item of shellMeshes)item.visible=state.shell&&state.shellOpacity>.01;shellBtn.classList.toggle('active',Boolean(state.shell));shellLabel.textContent=String(Math.round(state.shellOpacity*100))+'%'}
+    function updateFloorOpacity(){for(const slab of floorSlabs){slab.material.opacity=state.floorOpacity;slab.material.transparent=state.floorOpacity<.999;slab.material.depthWrite=state.floorOpacity>.35}floorOpacityLabel.textContent=String(Math.round(state.floorOpacity*100))+'%'}
+    function setFloor(value){state.floor=Number(value);floorRange.value=state.floor;floorLabel.textContent=pad(state.floor);floorBadge.textContent='Floor '+pad(state.floor);updateFloorVisibility();if(state.mode==='walk')camera.position.y=floorY()+WALK_HEIGHT;else controls.target.y=floorY()+1.5}
+    function updateWalkCamera(){const dir=new THREE.Vector3(Math.sin(state.yaw)*Math.cos(state.pitch),Math.sin(state.pitch),Math.cos(state.yaw)*Math.cos(state.pitch));camera.lookAt(camera.position.clone().add(dir))}
+    function enterWalk(){state.mode='walk';document.body.classList.add('walk');orbitBtn.classList.remove('active');walkBtn.classList.add('active');controls.enabled=false;camera.position.set(-15,floorY()+WALK_HEIGHT,0);state.yaw=Math.PI/2;state.pitch=0;updateWalkCamera()}
+    function enterOrbit(){state.mode='orbit';document.body.classList.remove('walk','dragging');orbitBtn.classList.add('active');walkBtn.classList.remove('active');controls.enabled=true;state.dragging=false;camera.position.set(78,Math.max(30,floorY()+25),86);controls.target.set(3,floorY()+2,0);controls.update()}
+    function moveWalk(delta){const speed=state.keys.has('ShiftLeft')||state.keys.has('ShiftRight')?10:5,forward=new THREE.Vector3(Math.sin(state.yaw),0,Math.cos(state.yaw)),right=new THREE.Vector3(Math.cos(state.yaw),0,-Math.sin(state.yaw)),step=new THREE.Vector3();if(state.keys.has('KeyW')||state.keys.has('ArrowUp'))step.add(forward);if(state.keys.has('KeyS')||state.keys.has('ArrowDown'))step.sub(forward);if(state.keys.has('KeyD')||state.keys.has('ArrowRight'))step.add(right);if(state.keys.has('KeyA')||state.keys.has('ArrowLeft'))step.sub(right);if(step.lengthSq()>0){step.normalize().multiplyScalar(speed*delta);camera.position.add(step);camera.position.x=THREE.MathUtils.clamp(camera.position.x,-HALF_WIDTH+1.2,FIRE_EXIT_X+2);camera.position.z=THREE.MathUtils.clamp(camera.position.z,-HALF_DEPTH+1.2,HALF_DEPTH-1.2);camera.position.y=floorY()+WALK_HEIGHT}updateWalkCamera()}
+    function animateRoutes(t){for(const arrow of routeArrows){const u=(t*arrow.userData.speed+arrow.userData.offset)%1,curve=arrow.userData.curve,p=curve.getPointAt(u),tan=curve.getTangentAt(u).normalize();arrow.position.copy(p);arrow.position.y+=ROUTE_RADIUS+.06;arrow.quaternion.setFromUnitVectors(new THREE.Vector3(1,0,0),tan)}}
+
+    orbitBtn.addEventListener('click',enterOrbit);walkBtn.addEventListener('click',enterWalk);floorRange.addEventListener('input',e=>setFloor(e.target.value));shellRange.addEventListener('input',e=>{state.shellOpacity=Number(e.target.value)/100;updateShell()});floorOpacityRange.addEventListener('input',e=>{state.floorOpacity=Number(e.target.value)/100;updateFloorOpacity()});singleBtn.addEventListener('click',()=>{state.singleFloor=!state.singleFloor;singleBtn.classList.toggle('active',state.singleFloor);updateFloorVisibility()});shellBtn.addEventListener('click',()=>{state.shell=!state.shell;updateShell()});
+    renderer.domElement.addEventListener('pointerdown',e=>{if(state.mode!=='walk')return;state.dragging=true;document.body.classList.add('dragging');renderer.domElement.setPointerCapture?.(e.pointerId)});
+    renderer.domElement.addEventListener('pointerup',e=>{state.dragging=false;document.body.classList.remove('dragging');renderer.domElement.releasePointerCapture?.(e.pointerId)});
+    renderer.domElement.addEventListener('pointerleave',()=>{state.dragging=false;document.body.classList.remove('dragging')});
+    renderer.domElement.addEventListener('pointermove',e=>{if(state.mode!=='walk'||!state.dragging)return;state.yaw-=e.movementX*.003;state.pitch-=e.movementY*.003;state.pitch=THREE.MathUtils.clamp(state.pitch,-1.15,1.15);updateWalkCamera()});
+    addEventListener('keydown',e=>{state.keys.add(e.code);if(e.code==='Escape'&&state.mode==='walk')enterOrbit();if(e.code==='PageUp')setFloor(Math.min(FLOORS,state.floor+1));if(e.code==='PageDown')setFloor(Math.max(1,state.floor-1))});
+    addEventListener('keyup',e=>state.keys.delete(e.code));
+    addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+    function animate(){const delta=Math.min(clock.getDelta(),.05),elapsed=clock.elapsedTime;if(state.mode==='walk')moveWalk(delta);else controls.update();animateRoutes(elapsed);renderer.render(scene,camera);requestAnimationFrame(animate)}
+    setFloor(state.floor);updateShell();updateFloorOpacity();animate();
+  </script>
+</body>
+</html>

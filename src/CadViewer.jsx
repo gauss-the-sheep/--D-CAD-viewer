@@ -204,6 +204,8 @@ function buildSceneFromEntities(entities) {
         if (e.closed && verts.length > 2) verts.push(verts[0]);
         const geo = new THREE.BufferGeometry().setFromPoints(verts);
         const line = new THREE.Line(geo, lineMat);
+        line.name = "floor-line";
+        line.userData.wallMeshes = []; // will hold one mesh per wall segment
         group.add(line);
         
         let entityHasZVariation = false;
@@ -217,40 +219,42 @@ function buildSceneFromEntities(entities) {
           lastZ = p[2] || 0;
         });
 
-        // Generate 3D wall mesh
+        // Generate one wall mesh per segment so each side can be hidden independently
         if (isWallLayer && !entityHasZVariation) {
-          const wallPositions = [];
+          const segMat = new THREE.MeshStandardMaterial({
+            color,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.45,
+            metalness: 0.1,
+            roughness: 0.5,
+            depthWrite: true,
+          });
+
           for (let k = 0; k < verts.length - 1; k++) {
             const p1 = verts[k];
             const p2 = verts[k + 1];
 
-            // Triangle 1 (p1_bottom, p2_bottom, p2_top)
-            wallPositions.push(p1.x, p1.y, p1.z);
-            wallPositions.push(p2.x, p2.y, p2.z);
-            wallPositions.push(p2.x, p2.y + H, p2.z);
+            const segPositions = [
+              // Triangle 1 (p1_bottom, p2_bottom, p2_top)
+              p1.x, p1.y,     p1.z,
+              p2.x, p2.y,     p2.z,
+              p2.x, p2.y + H, p2.z,
+              // Triangle 2 (p1_bottom, p2_top, p1_top)
+              p1.x, p1.y,     p1.z,
+              p2.x, p2.y + H, p2.z,
+              p1.x, p1.y + H, p1.z,
+            ];
 
-            // Triangle 2 (p1_bottom, p2_top, p1_top)
-            wallPositions.push(p1.x, p1.y, p1.z);
-            wallPositions.push(p2.x, p2.y + H, p2.z);
-            wallPositions.push(p1.x, p1.y + H, p1.z);
-          }
-
-          if (wallPositions.length > 0) {
             const wallGeo = new THREE.BufferGeometry();
-            wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPositions, 3));
+            wallGeo.setAttribute('position', new THREE.Float32BufferAttribute(segPositions, 3));
             wallGeo.computeVertexNormals();
 
-            const wallMat = new THREE.MeshStandardMaterial({
-              color,
-              side: THREE.DoubleSide,
-              transparent: true,
-              opacity: 0.45,
-              metalness: 0.1,
-              roughness: 0.5,
-              depthWrite: true,
-            });
-            const wallMesh = new THREE.Mesh(wallGeo, wallMat);
+            const wallMesh = new THREE.Mesh(wallGeo, segMat);
             wallMesh.name = "wall";
+            // Each segment knows its floor line; floor line knows all segment meshes
+            wallMesh.userData.floorLine = line;
+            line.userData.wallMeshes.push(wallMesh);
             group.add(wallMesh);
           }
         }
@@ -371,6 +375,9 @@ export default function CadViewer() {
   const controlsRef = useRef(null);
   const layerGroupsRef = useRef({});
   const animFrameRef = useRef(null);
+  // Tracks whether a pointer moved enough to count as a drag (suppresses click)
+  const pointerMovedRef = useRef(false);
+  const pointerDownPosRef = useRef({ x: 0, y: 0 });
 
   const [fileName, setFileName] = useState(null);
   const [status, setStatus] = useState("idle"); // idle | parsing | ready | error | dwg-warning
@@ -432,6 +439,64 @@ export default function CadViewer() {
     };
     animate();
 
+    // --- Wall click-toggle via raycasting ---
+    const raycaster = new THREE.Raycaster();
+    // Line raycasting needs a threshold
+    raycaster.params.Line = { threshold: 0.5 };
+    const mouse = new THREE.Vector2();
+
+    const handlePointerDown = (e) => {
+      if (e.button !== 0) return;
+      pointerMovedRef.current = false;
+      pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
+    };
+
+    const handlePointerUp = (e) => {
+      if (e.button !== 0) return;
+      const dx = e.clientX - pointerDownPosRef.current.x;
+      const dy = e.clientY - pointerDownPosRef.current.y;
+      // If moved more than 5px, treat as drag — skip click
+      if (Math.sqrt(dx * dx + dy * dy) > 5) return;
+
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+
+      // Collect clickable objects:
+      //   • Visible wall meshes (to hide on click)
+      //   • Floor lines that have at least one hidden wall segment (to restore on click)
+      const clickTargets = [];
+      Object.values(layerGroupsRef.current).forEach((g) => {
+        g.traverse((obj) => {
+          if (obj.name === "wall" && obj.visible) {
+            clickTargets.push(obj);
+          }
+          if (obj.name === "floor-line" && Array.isArray(obj.userData.wallMeshes)) {
+            // Only add the floor line if at least one of its segments is hidden
+            if (obj.userData.wallMeshes.some((m) => !m.visible)) {
+              clickTargets.push(obj);
+            }
+          }
+        });
+      });
+
+      const intersects = raycaster.intersectObjects(clickTargets, false);
+      if (intersects.length === 0) return;
+
+      const hit = intersects[0].object;
+      if (hit.name === "wall") {
+        // Hide only this one wall segment; its floor line stays visible
+        hit.visible = false;
+      } else if (hit.name === "floor-line" && Array.isArray(hit.userData.wallMeshes)) {
+        // Restore all hidden segments for this entity
+        hit.userData.wallMeshes.forEach((m) => { m.visible = true; });
+      }
+    };
+
+    renderer.domElement.addEventListener("pointerdown", handlePointerDown);
+    renderer.domElement.addEventListener("pointerup", handlePointerUp);
+
     const handleResize = () => {
       const w = mount.clientWidth;
       const h = mount.clientHeight;
@@ -445,6 +510,8 @@ export default function CadViewer() {
       window.removeEventListener("resize", handleResize);
       cancelAnimationFrame(animFrameRef.current);
       controls.dispose();
+      renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
+      renderer.domElement.removeEventListener("pointerup", handlePointerUp);
       renderer.dispose();
       if (mount.contains(renderer.domElement)) mount.removeChild(renderer.domElement);
     };
@@ -688,6 +755,9 @@ export default function CadViewer() {
           </button>
 
           <div style={styles.sectionLabel}>Camera presets</div>
+          <button style={styles.centraliseBtn} onClick={() => setView("iso")}>
+            ⊕ Centralise
+          </button>
           <div style={styles.viewGrid}>
             <button style={styles.viewBtn} onClick={() => setView("plan")}>Plan</button>
             <button style={styles.viewBtn} onClick={() => setView("front")}>Front</button>
@@ -734,7 +804,7 @@ export default function CadViewer() {
         <main style={styles.viewport}>
           <div ref={mountRef} style={styles.canvasMount} />
           <div style={styles.hint}>
-            Drag to orbit · scroll to zoom · right-drag to pan
+            Drag to orbit · scroll to zoom · right-drag to pan · click wall to hide / click floor line to restore
           </div>
         </main>
       </div>
@@ -839,8 +909,29 @@ function createOrbitControls(camera, domElement) {
 
   function onWheel(e) {
     e.preventDefault();
-    if (e.deltaY < 0) scale *= getZoomScale();
-    else scale /= getZoomScale();
+    const dollyFactor = e.deltaY < 0 ? getZoomScale() : 1 / getZoomScale();
+
+    // --- Zoom toward cursor ---
+    // Find the world-space point under the cursor by casting a ray from the camera
+    // and intersecting it with the view-plane through the current orbit target.
+    const rect = domElement.getBoundingClientRect();
+    const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+    // Ray from camera through cursor pixel
+    const cursorRayDir = new THREE.Vector3(ndcX, ndcY, 0.5)
+      .unproject(camera)
+      .sub(camera.position)
+      .normalize();
+
+    // Current distance and how much the camera will move radially
+    const currentRadius = camera.position.distanceTo(target);
+    const newRadius = Math.max(minDistance, Math.min(maxDistance, currentRadius * dollyFactor));
+    const radiusDelta = currentRadius - newRadius; // positive = zooming in
+
+    // Shift the orbit target toward the cursor so the cursor stays fixed
+    panOffset.addScaledVector(cursorRayDir, radiusDelta);
+    scale = dollyFactor;
   }
 
   function onContextMenu(e) {
@@ -867,10 +958,11 @@ function createOrbitControls(camera, domElement) {
     camera.position.copy(target).add(offset);
     camera.lookAt(target);
 
-    sphericalDelta.theta *= 1 - dampingFactor;
-    sphericalDelta.phi *= 1 - dampingFactor;
-    panOffset.multiplyScalar(1 - dampingFactor);
-    scale = 1 + (scale - 1) * (1 - dampingFactor);
+    // Zero out deltas immediately — no damping/momentum after release
+    sphericalDelta.theta = 0;
+    sphericalDelta.phi = 0;
+    panOffset.set(0, 0, 0);
+    scale = 1;
 
     return true;
   }
@@ -972,6 +1064,18 @@ const styles = {
     background: "#1b1f26",
     color: "#c5c9d0",
     cursor: "pointer",
+  },
+  centraliseBtn: {
+    fontSize: 12.5,
+    padding: "9px 10px",
+    borderRadius: 7,
+    border: "1px solid #234433",
+    background: "#15291f",
+    color: "#5dcaa5",
+    cursor: "pointer",
+    fontWeight: 500,
+    width: "100%",
+    textAlign: "center",
   },
   sectionLabel: {
     fontSize: 11,
